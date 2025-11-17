@@ -1,0 +1,667 @@
+# main.py (v5.1.0 with Native Tool Calling)
+import os, datetime, json, asyncio, base64
+from email.mime.text import MIMEText
+from fastapi import FastAPI, Request as FastAPIRequest
+from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+import google.generativeai as genai
+from google.generativeai.types import HarmCategory, HarmBlockThreshold
+from dotenv import load_dotenv
+import requests
+import httpx
+
+from timezonefinderL import TimezoneFinder
+# --- NEW: Required for web search ---
+from duckduckgo_search import DDGS
+from litellm import completion
+from functools import lru_cache
+
+
+load_dotenv()
+# --- CONFIGURATION ---
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+CREDENTIALS_PATH = os.path.join(SCRIPT_DIR, 'credentials.json')
+TOKEN_PATH = os.path.join(SCRIPT_DIR, 'token.json')
+SCOPES = ["https://www.googleapis.com/auth/calendar", "https://www.googleapis.com/auth/gmail.send"]
+TODO_FILE = "todo.json"
+MEMORY_FILE = "memory.json"
+conversation_history = [] 
+try:
+    GOOGLE_API_KEY = os.environ.get("GOOGLE_API_KEY")
+    genai.configure(api_key=GOOGLE_API_KEY)
+except Exception as e:
+    print(f"Error configuring Generative AI: {e}")
+
+app = FastAPI(title="Personal AI Partner", version="5.1.0")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+class AskRequest(BaseModel): question: str
+class OnboardingRequest(BaseModel): answer: str
+class BriefingRequest(BaseModel): lat: float; lon: float
+
+KNOWN_WEB_APPS = {
+    "google": "https://www.google.com", "youtube": "https://www.youtube.com",
+    "wikipedia": "https://www.wikipedia.org", "amazon": "https://www.amazon.com",
+    "facebook": "https://www.facebook.com", "twitter": "https://www.twitter.com",
+    "instagram": "https://www.instagram.com", "linkedin": "https://www.linkedin.com",
+    "github": "https://www.github.com",
+}
+
+# --- Helper & Memory Functions (Unchanged) ---
+def read_memory():
+    if not os.path.exists(MEMORY_FILE): return {"user_profile": {}, "key_facts": []}
+    try:
+        with open(MEMORY_FILE, "r") as f: return json.load(f)
+    except (json.JSONDecodeError, FileNotFoundError): return {"user_profile": {}, "key_facts": []}
+def write_memory(data):
+    with open(MEMORY_FILE, "w") as f: json.dump(data, f, indent=4)
+def update_memory(key, value):
+    memory = read_memory()
+    memory["user_profile"][key] = value
+    write_memory(memory)
+def get_user_info():
+    memory = read_memory()
+    profile = memory.get("user_profile", {})
+    ai_name = profile.get("ai_name", "BUDDY")
+    user_name = profile.get("user_name", "User")
+    nickname = profile.get("nickname", user_name)
+    timezone = profile.get("timezone", "UTC")
+    return ai_name, nickname, timezone
+
+# --- CORE SKILLS / TOOLS ---
+# --- IMPORTANT: Each tool now has a docstring explaining what it does. The AI reads this! ---
+
+# In main.py, add this to the CORE SKILLS section
+
+# In main.py, replace your run_workflow function with this one
+
+def run_workflow(name: str):
+    """Executes a pre-defined workflow by its name."""
+    try:
+        with open(WORKFLOWS_FILE, 'r', encoding='utf-8') as f:
+            workflows = json.load(f)
+        
+        workflow_steps = workflows.get(name.lower())
+        if not workflow_steps:
+            return f"Sorry, I couldn't find a workflow named '{name}'."
+
+        all_results = []
+        for step in workflow_steps:
+            # --- THE FIX: The correct key is 'name', not 'tool_name' ---
+            tool_name = step.get("name")
+            args = step.get("args", {})
+            tool_function = AVAILABLE_TOOLS.get(tool_name)
+            
+            if tool_function:
+                print(f"Executing workflow step: {tool_name} with args: {args}")
+                # We need to handle async functions within this sync function
+                if asyncio.iscoroutinefunction(tool_function):
+                    result = asyncio.run(tool_function(**args))
+                else:
+                    result = tool_function(**args)
+                all_results.append(f"Result from '{tool_name}':\n{result}")
+            else:
+                all_results.append(f"Warning: Tool '{tool_name}' not found.")
+        
+        return "\n\n".join(all_results)
+    except Exception as e:
+        return f"An error occurred while running the workflow: {e}"
+    
+WORKFLOWS_FILE = "workflows.json"
+# In main.py, temporarily replace create_workflow with this debugging version
+
+# In main.py, REPLACE the create_workflow function with this one
+
+def create_workflow(name: str, steps: list):
+    """
+    Saves a new, multi-step workflow. The AI model provides the steps
+    as a list of tool calls.
+    """
+    try:
+        # This list will hold the clean, formatted steps for our JSON file
+        steps_list = []
+        
+        # Loop through the special "FunctionCall" objects sent by the model
+        for step in steps:
+            # The tool's name is inside step.function_call.name
+            tool_name = step.function_call.name
+            # The tool's arguments are inside step.function_call.args
+            # We convert them to a standard dictionary
+            tool_args = dict(step.function_call.args)
+            
+            # Create a clean dictionary for this step
+            step_dict = {
+                'name': tool_name,
+                'args': tool_args
+            }
+            steps_list.append(step_dict)
+
+        # Now, we load the existing workflows file (if it exists)
+        try:
+            with open(WORKFLOWS_FILE, 'r', encoding='utf-8') as f:
+                workflows = json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError):
+            # If the file doesn't exist or is empty, start with an empty dictionary
+            workflows = {}
+        
+        # Add our new workflow to the dictionary
+        workflows[name.lower()] = steps_list
+        
+        # Write the updated dictionary back to the file
+        with open(WORKFLOWS_FILE, 'w', encoding='utf-8') as f:
+            json.dump(workflows, f, indent=4)
+            
+        return f"OK, I've created the '{name}' workflow for you. You can run it by asking me to 'run the {name} workflow'."
+        
+    except Exception as e:
+        print(f"Error in create_workflow: {e}")
+        # Let's give a more helpful error message back to the AI/user
+        return f"Sorry, I ran into an error trying to create that workflow. The structure of the steps might be incorrect. Please check the tool names and arguments."
+              
+TRASH_MANIFEST_PATH = os.path.join(SCRIPT_DIR, 'workspace', '.trash', 'trash_manifest.json')
+
+def _read_trash_manifest():
+    """Helper function to read the trash manifest, safely handling empty files."""
+    if not os.path.exists(TRASH_MANIFEST_PATH):
+        return {}
+    try:
+        # Check if the file is empty before trying to load JSON
+        if os.path.getsize(TRASH_MANIFEST_PATH) == 0:
+            return {}
+        with open(TRASH_MANIFEST_PATH, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except (json.JSONDecodeError, FileNotFoundError):
+        # If any error occurs, return a safe default empty dictionary
+        return {}
+
+def _write_trash_manifest(data):
+    """Helper function to write to the trash manifest."""
+    with open(TRASH_MANIFEST_PATH, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=4)
+
+def cleanup_old_trash_files():
+    """Deletes files from the trash that are older than 30 days."""
+    manifest = _read_trash_manifest()
+    files_to_keep = {}
+    thirty_days_ago = datetime.datetime.now() - datetime.timedelta(days=30)
+    
+    for filename, deleted_at_str in manifest.items():
+        deleted_at = datetime.datetime.fromisoformat(deleted_at_str)
+        if deleted_at > thirty_days_ago:
+            files_to_keep[filename] = deleted_at_str # Keep this entry
+        else:
+            # Delete the actual file
+            try:
+                file_path = os.path.join(SCRIPT_DIR, 'workspace', '.trash', filename)
+                if os.path.exists(file_path):
+                    os.remove(file_path)
+                    print(f"Permanently deleted old file from trash: {filename}")
+            except Exception as e:
+                print(f"Error deleting old trash file {filename}: {e}")
+    
+    _write_trash_manifest(files_to_keep)
+
+# In main.py, REPLACE the old move_file_to_trash function with this one
+
+def move_files_to_trash(filenames: list[str]):
+    """Moves one or more files from the workspace to the trash folder. Files in trash are auto-deleted after 30 days."""
+    cleanup_old_trash_files()
+    
+    moved_files = []
+    errors = []
+
+    for filename in filenames:
+        if ".." in filename or "/" in filename or "\\" in filename:
+            errors.append(f"Invalid filename skipped: {filename}")
+            continue
+        
+        source_path = os.path.join(SCRIPT_DIR, 'workspace', filename)
+        trash_path = os.path.join(SCRIPT_DIR, 'workspace', '.trash', filename)
+
+        if not os.path.exists(source_path):
+            errors.append(f"File not found: {filename}")
+            continue
+
+        try:
+            os.rename(source_path, trash_path)
+            manifest = _read_trash_manifest()
+            manifest[filename] = datetime.datetime.now().isoformat()
+            _write_trash_manifest(manifest)
+            moved_files.append(filename)
+        except Exception as e:
+            errors.append(f"Could not move {filename}: {e}")
+
+    # --- Generate a summary report of the operation ---
+    summary = ""
+    if moved_files:
+        summary += f"Successfully moved {', '.join(moved_files)} to the trash. "
+    if errors:
+        summary += f"Encountered errors with: {', '.join(errors)}."
+    
+    return summary if summary else "No valid files were specified to move."
+
+def list_files_in_workspace():
+    """Lists all the files and directories currently in the workspace folder."""
+    # Run cleanup every time files are listed
+    cleanup_old_trash_files()
+    
+    workspace_dir = os.path.join(SCRIPT_DIR, 'workspace')
+    if not os.path.exists(workspace_dir):
+        return "The workspace directory doesn't exist."
+    
+    # We want to list files, but not the .trash directory itself
+    files = [f for f in os.listdir(workspace_dir) if f != '.trash']
+    
+    if not files:
+        return "The workspace is currently empty."
+    
+    return "Files in workspace:\n- " + "\n- ".join(files)
+
+def read_file_from_workspace(filename: str):
+    """Reads the content of a specific file from the workspace folder."""
+    # Security: Prevent path traversal attacks (e.g., reading '../../secret.txt')
+    if ".." in filename or "/" in filename or "\\" in filename:
+        return "Error: Invalid filename. Only files directly in the workspace can be accessed."
+
+    file_path = os.path.join(SCRIPT_DIR, 'workspace', filename)
+    try:
+        with open(file_path, 'r', encoding='utf-8') as f:
+            content = f.read()
+        return f"Content of '{filename}':\n\n{content}"
+    except FileNotFoundError:
+        return f"Error: The file '{filename}' was not found in the workspace."
+    except Exception as e:
+        return f"An error occurred while reading the file: {e}"
+
+def write_file_to_workspace(filename: str, content: str):
+    """Writes or overwrites a file in the workspace folder with the given content."""
+    # Security: Prevent path traversal attacks
+    if ".." in filename or "/" in filename or "\\" in filename:
+        return "Error: Invalid filename. Only files directly in the workspace can be written to."
+
+    file_path = os.path.join(SCRIPT_DIR, 'workspace', filename)
+    try:
+        with open(file_path, 'w', encoding='utf-8') as f:
+            f.write(content)
+        return f"Successfully wrote content to '{filename}' in the workspace."
+    except Exception as e:
+        return f"An error occurred while writing the file: {e}"
+
+def execute_web_search(query: str):
+    """Searches the web for real-time information using the DuckDuckGo search engine."""
+    print(f"Executing web search for: {query}")
+    try:
+        with DDGS() as ddgs:
+            results = list(ddgs.text(query, max_results=3))
+            if not results: return "I couldn't find any information on that topic."
+            formatted_results = ""
+            for i, result in enumerate(results, 1):
+                formatted_results += f"Result {i}: Title: {result.get('title', 'N/A')}, Snippet: {result.get('body', 'N/A')}\n"
+            return formatted_results.strip()
+    except Exception as e: return f"Sorry, an error occurred during web search: {e}"
+
+def get_calendar_events():
+    """Gets the next 10 upcoming events from the user's primary Google Calendar."""
+    creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES) # Simplified for brevity
+    service = build("calendar", "v3", credentials=creds)
+    now = datetime.datetime.utcnow().isoformat() + "Z"
+    events_result = service.events().list(calendarId="primary", timeMin=now, maxResults=10, singleEvents=True, orderBy="startTime").execute()
+    events = events_result.get("items", [])
+    if not events: return "No upcoming events found."
+    # --- REFACTORED: Return a clean, simple list for the AI ---
+    event_list = [f"- {event['summary']} at {event['start'].get('dateTime', event['start'].get('date'))}" for event in events]
+    return "\n".join(event_list)
+
+def create_calendar_event(summary: str, start_time: str, end_time: str, timezone: str):
+    """Creates a new event on the user's primary Google Calendar."""
+    creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES) # Simplified
+    service = build("calendar", "v3", credentials=creds)
+    event = {'summary': summary, 'start': {'dateTime': start_time, 'timeZone': timezone}, 'end': {'dateTime': end_time, 'timeZone': timezone}}
+    created_event = service.events().insert(calendarId='primary', body=event).execute()
+    return f"OK, I've scheduled '{created_event.get('summary')}' for you."
+
+def send_email(to: str, subject: str, body: str):
+    """Sends an email on the user's behalf."""
+    creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES) # Simplified
+    service = build('gmail', 'v1', credentials=creds)
+    message = MIMEText(body)
+    message['to'] = to
+    message['subject'] = subject
+    create_message = {'raw': base64.urlsafe_b64encode(message.as_bytes()).decode()}
+    service.users().messages().send(userId="me", body=create_message).execute()
+    return f"OK, I've sent the email to {to}."
+
+def get_news_headlines():
+    """Gets the top 5 latest news headlines from the US."""
+    news_api_key = os.environ.get("NEWS_API_KEY")
+    url = f"https://newsapi.org/v2/top-headlines?country=us&apiKey={news_api_key}"
+    response = requests.get(url)
+    news_data = response.json()
+    headlines = [article['title'] for article in news_data.get('articles', [])[:5]]
+    return "\n".join([f"- {h}" for h in headlines])
+
+# --- To-Do List Functions ---
+def view_todo_list():
+    """Displays the user's current to-do list."""
+    if not os.path.exists(TODO_FILE): return "Your to-do list is empty."
+    with open(TODO_FILE, "r") as f: tasks = json.load(f)
+    if not tasks: return "Your to-do list is currently empty."
+    task_list_str = "Here is your current to-do list:\n"
+    for task in tasks:
+        status = "✅" if task.get('completed', False) else "⭕️"
+        task_list_str += f"{task['id']}. {status} {task['task']}\n"
+    return task_list_str.strip()
+
+def add_task_to_list(task_description: str):
+    """Adds a new task to the user's to-do list."""
+    tasks = []
+    if os.path.exists(TODO_FILE):
+        with open(TODO_FILE, "r") as f: tasks = json.load(f)
+    new_task = {"id": len(tasks) + 1, "task": task_description, "completed": False}
+    tasks.append(new_task)
+    with open(TODO_FILE, "w") as f: json.dump(tasks, f, indent=4)
+    return f"OK, I've added '{task_description}' to your to-do list."
+
+def read_todo_list():
+    if not os.path.exists(TODO_FILE): return []
+    try:
+        with open(TODO_FILE, "r") as f: return json.load(f)
+    except json.JSONDecodeError: return []
+
+def write_todo_list(tasks):
+    with open(TODO_FILE, "w") as f: json.dump(tasks, f, indent=4)
+
+def mark_task_complete(task_id: int):
+    tasks = read_todo_list()
+    task_found = False
+    for task in tasks:
+        if task['id'] == task_id:
+            task['completed'] = True
+            task_found = True
+            break
+    if not task_found: return f"I couldn't find a task with the ID {task_id}."
+    write_todo_list(tasks)
+    return f"Great job! I've marked task {task_id} as complete."
+
+def clear_todo_list():
+    write_todo_list([])
+    return "OK, I've cleared your entire to-do list."
+
+
+def add_key_fact(fact: str):
+    """Saves a key fact to the AI's long-term memory about the user."""
+    memory = read_memory()
+    if fact not in memory["key_facts"]:
+        memory["key_facts"].append(fact)
+        write_memory(memory)
+        return f"OK, I'll remember this: {fact}"
+    return "I already have that fact stored in my memory."
+
+# In main.py, replace your get_weather function with this one
+
+# In main.py, replace the get_weather function
+
+async def get_weather(city: str = None, lat: float = None, lon: float = None):
+    """
+    Gets detailed weather. If no city or lat/lon is provided, it automatically
+    uses the user's saved home location from memory.
+    """
+    api_key = os.environ.get("OPENWEATHER_API_KEY")
+    if not api_key: return {"error": "Weather API key not configured."}
+
+    params = {"appid": api_key, "units": "metric"}
+    
+    # --- NEW: Logic to use saved location ---
+    if city:
+        params["q"] = city
+    elif lat is not None and lon is not None:
+        params["lat"], params["lon"] = lat, lon
+    else:
+        # If no location is given, try to get it from memory
+        memory = read_memory()
+        home_lat = memory.get("user_profile", {}).get("last_known_lat")
+        home_lon = memory.get("user_profile", {}).get("last_known_lon")
+        if home_lat and home_lon:
+            print(f"Using saved location for weather: Lat {home_lat}, Lon {home_lon}")
+            params["lat"], params["lon"] = home_lat, home_lon
+        else:
+            return {"error": "No location provided and no home location saved."}
+
+    # ... (The rest of the function for making API calls is the same as before) ...
+    async with httpx.AsyncClient() as client:
+        try:
+            # Re-fetch base weather to confirm coordinates
+            response_weather = await client.get("http://api.openweathermap.org/data/2.5/weather", params=params)
+            response_weather.raise_for_status()
+            data_weather = response_weather.json()
+            
+            # Use confirmed lat/lon for the other calls
+            confirmed_lat, confirmed_lon = data_weather["coord"]["lat"], data_weather["coord"]["lon"]
+            air_params = {"appid": api_key, "lat": confirmed_lat, "lon": confirmed_lon}
+
+            task_air = client.get("http://api.openweathermap.org/data/2.5/air_pollution", params=air_params)
+            task_forecast = client.get("http://api.openweathermap.org/data/2.5/forecast", params=params)
+
+            responses = await asyncio.gather(task_air, task_forecast)
+            for response in responses: response.raise_for_status()
+            data_air, data_forecast = [resp.json() for resp in responses]
+            
+            # ... (The rest of the data combination logic is the same) ...
+            chance_of_rain = 0
+            if 'list' in data_forecast and len(data_forecast['list']) > 0:
+                hourly_pops = [item.get('pop', 0) for item in data_forecast['list'][:4]]
+                if hourly_pops: chance_of_rain = max(hourly_pops) * 100
+
+            weather_details = {"weather_data": { "location": data_weather.get("name", "Unknown Location"), "temperature": data_weather["main"]["temp"], "condition": data_weather["weather"][0]["description"].title(), "temp_high": data_weather["main"]["temp_max"], "temp_low": data_weather["main"]["temp_min"], "icon": data_weather["weather"][0]["icon"], "humidity": data_weather["main"]["humidity"], "wind_speed": data_weather["wind"]["speed"] * 3.6, "wind_deg": data_weather["wind"]["deg"], "sunrise": data_weather["sys"]["sunrise"], "sunset": data_weather["sys"]["sunset"], "chance_of_rain": chance_of_rain, "pm2_5": data_air["list"][0]["components"].get("pm2_5", 0), "aqi": data_air["list"][0]["main"]["aqi"] }}
+            return weather_details
+
+        except httpx.HTTPStatusError as e:
+            print(f"Error fetching comprehensive weather data: {e}")
+            return {"error": "Sorry, I couldn't fetch the detailed weather information."}                
+def get_embeddable_map_url(start: str, end: str):
+    """Generates a Google Maps URL for directions between a start and end location."""
+    # This function returns a special dictionary to be handled by the UI
+    api_key = os.environ.get("GOOGLE_MAPS_API_KEY")
+    url = f"https://www.google.com/maps/embed/v1/directions?key={api_key}&origin={start.replace(' ', '+')}&destination={end.replace(' ', '+')}"
+    return {"map_url": url}
+
+def open_app(app_name: str):
+    """Responds with a URL to open a known web application on the frontend."""
+    # This function returns a special dictionary to be handled by the UI
+    app_name = app_name.lower()
+    if app_name in KNOWN_WEB_APPS:
+        return {"open_url": KNOWN_WEB_APPS[app_name]}
+    return {"error": f"Sorry, I don't know the address for '{app_name}'."}
+
+# --- NEW: A simple dictionary to map function names to the actual functions ---
+AVAILABLE_TOOLS = {
+    "execute_web_search": execute_web_search,
+    "get_calendar_events": get_calendar_events,
+    "create_calendar_event": create_calendar_event,
+    "send_email": send_email,
+    "get_news_headlines": get_news_headlines,
+    "view_todo_list": view_todo_list,
+    "add_task_to_list": add_task_to_list,
+    "add_key_fact": add_key_fact,
+    "get_weather": get_weather,
+    "get_embeddable_map_url": get_embeddable_map_url,
+    "list_files_in_workspace": list_files_in_workspace,
+    "read_file_from_workspace": read_file_from_workspace,
+    "write_file_to_workspace": write_file_to_workspace,
+    "create_workflow": create_workflow,
+    "run_workflow": run_workflow,
+    "open_app": open_app,
+    "move_files_to_trash": move_files_to_trash,
+}
+
+# --- API ENDPOINTS ---
+@app.get("/", response_class=FileResponse)
+async def read_index(): return "index.html"
+@app.get("/status") # Unchanged
+def check_status():
+    memory = read_memory()
+    profile = memory.get("user_profile", {})
+    if not profile or "ai_name" not in profile: return {"setup_complete": False}
+    ai_name, user_name, _ = get_user_info()
+    return {"setup_complete": True, "user_name": user_name, "ai_name": ai_name}
+
+# ... Your other endpoints like /onboarding_step and /get_briefing remain unchanged ...
+# In main.py, replace your get_briefing function with this one
+
+# In main.py, replace the get_briefing function
+
+@app.post("/get_briefing")
+async def get_briefing(request: BriefingRequest):
+    """
+    Provides the initial morning briefing and saves the user's current location.
+    """
+    global conversation_history
+    conversation_history.clear()
+    print("New session started, conversation history cleared.")
+    
+    # --- NEW: Save lat/lon to memory ---
+    update_memory("last_known_lat", request.lat)
+    update_memory("last_known_lon", request.lon)
+
+    _, user_name, _ = get_user_info()
+    now = datetime.datetime.now()
+
+    try:
+        tf = TimezoneFinder()
+        timezone_str = tf.timezone_at(lng=request.lon, lat=request.lat)
+        if timezone_str:
+            update_memory("timezone", timezone_str)
+            print(f"Timezone and location saved: {timezone_str}")
+    except Exception as e:
+        print(f"Could not detect timezone: {e}")
+
+    # ... (The rest of the greeting and date logic is the same)
+    current_hour = now.hour
+    if 5 <= current_hour < 12: greeting = f"Good morning, {user_name}."
+    elif 12 <= current_hour < 18: greeting = f"Good afternoon, {user_name}."
+    else: greeting = f"Good evening, {user_name}."
+    day_of_week = now.strftime("%A")
+    date_str = now.strftime("%B %d, %Y")
+    
+    weather_data = await get_weather(lat=request.lat, lon=request.lon)
+    
+    return {
+        "greeting": greeting, 
+        "date_str": f"Today is {day_of_week}, {date_str}.", 
+        "weather_data": weather_data.get("weather_data", {})
+    }
+
+# --- REFACTORED: Streaming helper for the new chat history format ---
+# In main.py, replace this function
+async def stream_final_response(response, history_list):
+    full_response = ""
+    try:
+        # The response from a tool call is not a stream, it's a single object.
+        # We need to access its text content directly.
+        final_text = response.candidates[0].content.parts[0].text
+        for chunk in final_text.split(): # Yield word by word for a streaming effect
+            yield chunk + " "
+            full_response += chunk + " "
+            await asyncio.sleep(0.05)
+    finally:
+        history_list.append({'role': 'model', 'parts': [{'text': full_response.strip()}]})
+
+# --- COMPLETELY REWRITTEN: The new handle_ask function ---
+
+# In main.py, replace this entire function
+# In main.py, replace the entire handle_ask function with this one
+
+# In main.py, replace the entire handle_ask function with this one
+
+@app.post("/ask")
+async def handle_ask(request: AskRequest):
+    global conversation_history
+    user_question = request.question
+    
+    ai_name, user_name, timezone = get_user_info()
+    memory = read_memory()
+    long_term_memories = json.dumps(memory)
+
+    formatted_history = []
+    for msg in conversation_history:
+        role = 'user' if msg['role'] == 'user' else 'model'
+        # Ensure 'parts' is a list of dictionaries with a 'text' key
+        parts_content = msg.get('content') or msg.get('parts', [{}])[0].get('text', '')
+        formatted_history.append({'role': role, 'parts': [{'text': parts_content}]})
+
+    conversation_history.append({'role': 'user', 'content': user_question})
+
+    system_instruction = f"""
+You are BUDDY, a helpful AI assistant for {user_name}.
+- Your personality is a friendly, supportive best friend and a wise mentor.
+- Long-Term Memory: {long_term_memories}
+
+# --- UPDATED INSTRUCTION FOR WEATHER TOOL ---
+- The 'get_weather' tool is now smarter. If the user does not specify a city, it will automatically use their saved home location. You do not need to ask for a location in this case.
+
+- CRITICAL RULE (Workflow Creation): When the user wants to create a workflow, you must guide them conversationally. First, ask for a name. Then, ask them to describe the steps one by one. For each step, determine the correct tool and any arguments. After you have gathered all the steps, you MUST call the `create_workflow` tool.
+
+- CRITICAL RULE (Confirmations): For destructive actions, ask for confirmation ONCE. After the user confirms, proceed without asking again.
+- CRITICAL RULE (File Writing): For 'write_file_to_workspace', if content is not provided, you must generate it, show the user, and get confirmation first.
+- CRITICAL RULE (Follow-ups): For short follow-ups, you MUST use the conversation history to find the necessary context.
+"""
+    model = genai.GenerativeModel(
+        'gemini-1.5-flash',
+        system_instruction=system_instruction,
+        tools=list(AVAILABLE_TOOLS.values())
+    )
+    chat = model.start_chat(history=formatted_history)
+
+    try:
+        response = await chat.send_message_async(user_question)
+        
+        # --- START: UPGRADED PARALLEL TOOL HANDLING LOGIC ---
+        
+        # Check if the model's response contains any function calls
+        if response.candidates[0].content.parts and response.candidates[0].content.parts[0].function_call.name:
+            tool_results = []
+            
+            # Loop through all parts in the response to handle one or more tool calls
+            for part in response.candidates[0].content.parts:
+                function_call = part.function_call
+                tool_name = function_call.name
+                args = {key: value for key, value in function_call.args.items()}
+                print(f"🧠 AI wants to call Tool: {tool_name} with args: {args}")
+
+                tool_function = AVAILABLE_TOOLS.get(tool_name)
+                if not tool_function:
+                    raise ValueError(f"Unknown tool: {tool_name}")
+
+                if tool_name in ["get_weather", "get_embeddable_map_url", "open_app"]:
+                    result = tool_function(**args)
+                    return JSONResponse(content=result)
+
+                if "timezone" in tool_function.__code__.co_varnames:
+                    args["timezone"] = timezone
+                
+                tool_result = tool_function(**args)
+                
+                # Add the result to a list to send back to the model
+                tool_results.append(genai.protos.Part(
+                    function_response={'name': tool_name, 'response': {'result': str(tool_result)}}
+                ))
+
+            # Send all the tool results back to the model in one go
+            response = await chat.send_message_async(tool_results)
+
+        # --- END: UPGRADED PARALLEL TOOL HANDLING LOGIC ---
+
+        # Stream the final text response from the model
+        return StreamingResponse(stream_final_response(response, conversation_history), media_type="text/event-stream")
+
+    except Exception as e:
+        print(f"An error occurred in handle_ask: {e}")
+        # Log the full traceback for debugging
+        import traceback
+        traceback.print_exc()
+        return JSONResponse(content={"answer": "Friend, it seems I've hit a technical snag. Let's try that again."}, status_code=500)

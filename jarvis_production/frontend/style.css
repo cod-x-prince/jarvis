@@ -1,0 +1,158 @@
+/* style.css - Final Polished Animations */
+
+:root {
+  --bg-color: #131314;
+  --surface-color: #1e1f20;
+  --on-surface-variant: #c4c7c5;
+  --primary-text-color: #e3e3e3;
+  --secondary-text-color: #bdc1c6;
+  --gemini-blue: #89b4f8;
+  --gemini-purple: #c58af9;
+  --gemini-pink: #f488cd;
+  --gemini-orange: #ffba82;
+}
+
+body {
+  font-family: "Google Sans", "Roboto", sans-serif;
+  background-color: var(--bg-color);
+  color: var(--primary-text-color);
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+#chat-container {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+  /* Add for Safari */
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+#chat-container::-webkit-scrollbar {
+  width: 8px;
+}
+#chat-container::-webkit-scrollbar-track {
+  background: transparent;
+}
+#chat-container::-webkit-scrollbar-thumb {
+  background: #4a4a4e;
+  border-radius: 4px;
+}
+
+.chat-message p,
+.chat-message ul,
+.chat-message li {
+  font-size: 1.1rem;
+  line-height: 1.75;
+  white-space: pre-wrap;
+}
+.chat-message ul {
+  list-style-position: inside;
+  padding-left: 1rem;
+}
+.chat-message strong {
+  font-weight: 500;
+}
+
+.message-animate {
+  will-change: transform, opacity;
+  /* UPDATED: Increased duration for a smoother effect */
+  animation: fadeInUp 1s cubic-bezier(0.25, 0.46, 0.45, 0.94) forwards;
+}
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* "AI is Typing" Animation */
+.loading-gemini {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  width: 100px;
+  height: 24px;
+  background: linear-gradient(
+    90deg,
+    var(--gemini-blue),
+    var(--gemini-purple),
+    var(--gemini-pink),
+    var(--gemini-orange),
+    var(--gemini-blue)
+  );
+  background-size: 400% 400%;
+  border-radius: 12px;
+  animation: gradient-breathing 3s ease-in-out infinite;
+}
+@keyframes gradient-breathing {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+/* Add to your CSS */
+#question-input,
+#weather-panel {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+  /* Add for Safari */
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+#map-iframe {
+  border: 0;
+}
+
+/* For width: stretch */
+.w-stretch {
+  width: stretch;
+  width: -webkit-fill-available;
+}
+
+/* For text-wrap */
+.text-nowrap {
+  text-wrap: nowrap;
+  white-space: nowrap; /* fallback for older Safari */
+}
+
+/* For scrollbar-gutter and scrollbar-width, there is no full Safari support. Use fallbacks if needed. */
+
+#map-container.minimized {
+  pointer-events: auto;
+}
+#map-container.minimized * {
+  pointer-events: none;
+}
+
+/* Make sure the header and mute button are above the minimized map tray */
+header {
+  position: relative;
+  z-index: 1010; /* Higher than map-container */
+}
+
+#mute-button {
+  z-index: 1020; /* Highest, always above map tray */
+  position: absolute;
+  right: 1rem;
+  top: 1rem;
+}
+
+/* The minimized map tray should have a lower z-index */
+#map-container.minimized {
+  z-index: 1000;
+}

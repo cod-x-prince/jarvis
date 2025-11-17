@@ -1,0 +1,910 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>JARVIS</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;700&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --surface-color: #1f1f22;
+        --primary-text-color: #e3e2e6;
+        --glow-color-1: #ff00c1;
+        --glow-color-2: #9600ff;
+        --glow-color-3: #426ab3;
+      }
+      body {
+        background-color: #141416;
+        color: var(--primary-text-color);
+        font-family: "Google Sans", sans-serif;
+        overflow: hidden;
+      }
+      .chat-message {
+        background-color: #2d2f33;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+      }
+      .prose {
+        max-width: 100%;
+      }
+      .prose pre {
+        background-color: #1a1a1c;
+        padding: 0.8rem;
+        border-radius: 0.5rem;
+        position: relative; /* This is crucial for positioning the button */
+        padding-top: 2.5rem; /* Make space at the top for the button */
+      }
+      .copy-button {
+        position: absolute;
+        top: 0.5rem;
+        right: 0.5rem;
+        padding: 0.25rem 0.5rem;
+        background-color: #4a4a4a;
+        color: var(--primary-text-color);
+        border: none;
+        border-radius: 0.25rem;
+        font-size: 0.8rem;
+        cursor: pointer;
+        transition: background-color 0.2s ease;
+      }
+      .copy-button:hover {
+        background-color: #6a6a6a;
+      }
+      .copy-button.copied {
+        background-color: #34a853; /* Google Green for success feedback */
+      }
+      #chat-container::-webkit-scrollbar,
+      #question-input::-webkit-scrollbar,
+      #weather-panel::-webkit-scrollbar {
+        display: none;
+      }
+      #chat-container,
+      #question-input,
+      #weather-panel {
+        -ms-overflow-style: none;
+        scrollbar-width: none;
+      }
+
+      /* --- FINAL, CONSOLIDATED STYLES --- */
+      @keyframes fadeUp {
+        from {
+          opacity: 0;
+          transform: translateY(20px);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+      .animate-fade-up {
+        animation: fadeUp 0.5s ease-out forwards;
+        opacity: 0;
+      }
+
+      /* Glowing effect for weather cards on hover */
+      .weather-card {
+        transition: transform 0.2s ease, box-shadow 0.2s ease;
+      }
+      .weather-card:hover {
+        transform: translateY(-4px);
+        box-shadow: 0 0 20px rgba(137, 180, 250, 0.3);
+      }
+
+      #question-input {
+        border: 1px solid #4a4a4a !important; /* Use !important to override Tailwind defaults if necessary */
+        transition: border-color 0.3s ease, box-shadow 0.3s ease;
+      }
+      #question-input:focus {
+        border-color: var(--gemini-blue) !important;
+        box-shadow: none !important; /* We will handle the glow separately */
+      }
+
+      /* 2. Container for the new glow effects below the input bar */
+      #input-glow-container {
+        position: relative;
+        width: 100%;
+        height: 60px; /* The area for the glows to appear in */
+        margin-top: -35px; /* Pull it up to sit just below the input bar */
+        pointer-events: none; /* Make it non-interactive */
+        z-index: 5;
+      }
+
+      /* 3. The static glow that appears when typing */
+      #focus-glow {
+        position: absolute;
+        bottom: 0;
+        left: 0;
+        right: 0;
+        height: 100%;
+        background: radial-gradient(
+          ellipse at bottom,
+          rgba(137, 180, 250, 0.25) 0%,
+          transparent 70%
+        );
+        opacity: 0;
+        transition: opacity 0.3s ease;
+      }
+      #focus-glow.visible {
+        opacity: 1;
+      }
+
+      /* Glowing Input Bar Styles */
+      #input-wrapper {
+        position: relative;
+        border-radius: 1.25rem; /* Match the textarea */
+        padding: 3px; /* Creates the space for the "border" */
+        background: transparent;
+        transition: all 0.5s ease;
+      }
+      /* The pseudo-element for the animated gradient */
+      #input-wrapper::after {
+        content: "";
+        position: absolute;
+        inset: -100%;
+        background: conic-gradient(
+          from 0deg,
+          var(--glow-color-1),
+          var(--glow-color-2),
+          var(--glow-color-3),
+          var(--glow-color-1)
+        );
+        opacity: 0; /* Off by default */
+        transition: opacity 0.5s ease;
+        animation: rotate-glow 4s linear infinite;
+        z-index: 0;
+      }
+      /* This class is added by JavaScript to activate the effects */
+      #input-wrapper.voice-active::after {
+        opacity: 1;
+      }
+      #question-input {
+        position: relative;
+        z-index: 2;
+        border: 1px solid #4a4a4a !important;
+        outline: none !important;
+        resize: none;
+        background-color: var(--surface-color) !important;
+        border-radius: 1rem; /* Slightly smaller than wrapper for the border effect */
+        transition: box-shadow 0.3s ease;
+      }
+      #question-input:focus {
+        box-shadow: 0 0 15px rgba(137, 180, 250, 0.5); /* Static glow for typing */
+      }
+      @keyframes rotate-glow {
+        from {
+          transform: rotate(0deg);
+        }
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      /* Map Card Styles */
+      #weather-panel,
+      #main-chat-wrapper {
+        transition: width 0.6s cubic-bezier(0.25, 1, 0.5, 1);
+      }
+      #weather-panel.compressed {
+        width: 15%;
+      }
+      #main-chat-wrapper.compressed {
+        width: 55%;
+      }
+      #map-container {
+        position: fixed;
+        top: 0;
+        right: -100%;
+        width: 30%;
+        height: 100%;
+        padding: 1rem;
+        transition: right 0.6s cubic-bezier(0.25, 1, 0.5, 1);
+        z-index: 1000;
+      }
+      #map-container.visible {
+        right: 0;
+      }
+      #map-card {
+        width: 100%;
+        height: 100%;
+        background-color: #2d2f33;
+        border-radius: 1.5rem;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+        transition: all 0.6s cubic-bezier(0.25, 1, 0.5, 1);
+      }
+      #map-container.minimized #map-card {
+        position: absolute;
+        bottom: 1rem;
+        right: 1rem;
+        width: 60px;
+        height: 60px;
+        cursor: pointer;
+      }
+      #map-iframe {
+        flex-grow: 1;
+        transition: opacity 0.3s ease;
+      }
+      #map-container.minimized #map-iframe {
+        opacity: 0;
+        pointer-events: none;
+      }
+      #map-icon {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%) scale(0);
+        transition: transform 0.3s ease;
+        color: white;
+      }
+      #map-container.minimized #map-icon {
+        transform: translate(-50%, -50%) scale(1.2);
+      }
+    </style>
+  </head>
+  <body class="flex flex-col md:flex-row h-screen bg-[var(--surface-color)]">
+    <aside
+      id="weather-panel"
+      class="w-full md:w-1/4 h-auto md:h-full bg-[#2d2f33] p-4 overflow-y-auto border-r border-gray-700"
+    ></aside>
+    <div
+      id="main-chat-wrapper"
+      class="w-full md:w-3/4 h-full flex flex-col p-4"
+    >
+      <header
+        class="flex-shrink-0 flex items-center justify-center relative py-4"
+      >
+        <h1 id="ai-name-header" class="text-2xl font-medium text-[#c8c6ca]">
+          JARVIS
+        </h1>
+        <!-- Mute button -->
+        <button
+          id="mute-button"
+          class="absolute right-4 p-2 rounded-full hover:bg-gray-700 transition"
+          aria-label="Mute or unmute AI voice"
+          title="Mute or unmute AI voice"
+        >
+          <svg
+            id="speaker-icon"
+            class="w-6 h-6 text-gray-400"
+            fill="none"
+            stroke="currentColor"
+            viewBox="0 0 24 24"
+          >
+            <path
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              stroke-width="2"
+              d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.88 5.88a15 15 0 00-2.828 12.243M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+            ></path>
+          </svg>
+          <svg
+            id="mute-icon"
+            class="w-6 h-6 text-gray-400 hidden"
+            fill="none"
+            stroke="currentColor"
+            viewBox="0 0 24 24"
+          >
+            <path
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              stroke-width="2"
+              d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z"
+              clip-rule="evenodd"
+            ></path>
+            <path
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              stroke-width="2"
+              d="M17 14l-4-4m0 4l4-4"
+            ></path>
+          </svg>
+        </button>
+      </header>
+      <main
+        id="chat-container"
+        class="flex-grow w-full max-w-3xl mx-auto overflow-y-auto px-4 space-y-8 py-8"
+      ></main>
+      <footer class="flex-shrink-0 w-full max-w-3xl mx-auto px-4 pb-4">
+        <form id="chat-form" class="relative">
+          <div id="input-wrapper">
+            <textarea
+              id="question-input"
+              placeholder="Loading..."
+              class="w-full p-4 pr-16 text-[var(--primary-text-color)]"
+              autocomplete="off"
+              rows="1"
+              disabled
+            ></textarea>
+          </div>
+          <!-- Submit button -->
+          <button
+            type="submit"
+            id="submit-button"
+            class="absolute right-3 top-1/2 -translate-y-1/2 p-2 bg-gray-600 hover:bg-gray-500 rounded-full transition z-10"
+            disabled
+            aria-label="Send message"
+            title="Send message"
+          >
+            <svg
+              class="w-6 h-6 text-gray-300"
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+            >
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="2"
+                d="M5 12h14M12 5l7 7-7 7"
+              ></path>
+            </svg>
+          </button>
+        </form>
+      </footer>
+    </div>
+    <div id="map-container">
+      <div id="map-card">
+        <iframe
+          id="map-iframe"
+          style="border: 0"
+          allowfullscreen=""
+          loading="lazy"
+          referrerpolicy="no-referrer-when-downgrade"
+          title="Location Map"
+        ></iframe>
+        <div id="map-icon">
+          <svg
+            class="w-8 h-8"
+            fill="none"
+            stroke="currentColor"
+            viewBox="0 0 24 24"
+          >
+            <path
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              stroke-width="2"
+              d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l5.447 2.724A1 1 0 0021 16.382V5.618a1 1 0 00-1.447-.894L15 7m-6 10V7m0 0L5.553 4.276A1 1 0 004 5.17v13.66a1 1 0 001.553.832L9 17m6-7l4.447 2.224A1 1 0 0121 13.09v-1.18a1 1 0 00-1.553-.832L15 10m-6 0l6-3"
+            ></path>
+          </svg>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const API_BASE_URL = "http://127.0.0.1:8000";
+
+      // --- DOM Elements ---
+      const chatForm = document.getElementById("chat-form");
+      const questionInput = document.getElementById("question-input");
+      const chatContainer = document.getElementById("chat-container");
+      const aiNameHeader = document.getElementById("ai-name-header");
+      const weatherPanel = document.getElementById("weather-panel");
+      const mainChatWrapper = document.getElementById("main-chat-wrapper");
+      const mapContainer = document.getElementById("map-container");
+      const mapIframe = document.getElementById("map-iframe");
+      const muteButton = document.getElementById("mute-button");
+      const speakerIcon = document.getElementById("speaker-icon");
+      const muteIcon = document.getElementById("mute-icon");
+      const submitButton = document.getElementById("submit-button");
+      const inputWrapper = document.getElementById("input-wrapper");
+
+      // --- State ---
+      let isMuted = false;
+      let briefingCalled = false;
+      let wakeWordDetected = false;
+      let availableVoices = [];
+      let commandTimeout, speechFinalTimeout;
+
+      // --- Mute Logic ---
+      function toggleMute() {
+        isMuted = !isMuted;
+        if (isMuted) {
+          window.speechSynthesis.cancel();
+          speakerIcon.classList.add("hidden");
+          muteIcon.classList.remove("hidden");
+        } else {
+          speakerIcon.classList.remove("hidden");
+          muteIcon.classList.add("hidden");
+        }
+      }
+
+      // --- Speech Synthesis ---
+      function populateVoiceList() {
+        availableVoices = window.speechSynthesis.getVoices();
+        console.log("Available voices:", availableVoices); // Debug
+      }
+      function speak(text) {
+        if (isMuted || !text) return;
+        const cleanText = text.replace(/(\*|_|`)/g, "");
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(cleanText);
+        const customVoice = availableVoices.find(
+          (v) => v.name.includes("David") && v.lang.includes("en-US")
+        );
+        if (customVoice) utterance.voice = customVoice;
+        window.speechSynthesis.speak(utterance);
+      }
+
+      // --- Speech Recognition ---
+      const SpeechRecognition =
+        window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (SpeechRecognition) {
+        const recognition = new SpeechRecognition();
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        recognition.onresult = (event) => {
+          clearTimeout(speechFinalTimeout);
+          const transcript = Array.from(event.results)
+            .map((r) => r[0].transcript)
+            .join("")
+            .toLowerCase();
+          const latestTranscript =
+            event.results[event.results.length - 1][0].transcript.trim();
+
+          if (
+            !wakeWordDetected &&
+            (transcript.includes("hey jarvis") ||
+              transcript.includes("hi jarvis"))
+          ) {
+            wakeWordDetected = true;
+            inputWrapper.classList.add("voice-glow");
+            // The radiating wave from the old design is no longer needed here.
+
+            speak("Yes?");
+            minimizeMap();
+            clearTimeout(commandTimeout);
+            commandTimeout = setTimeout(() => {
+              wakeWordDetected = false;
+              inputWrapper.classList.remove("voice-glow");
+            }, 60000);
+          } else if (wakeWordDetected) {
+            speechFinalTimeout = setTimeout(() => {
+              if (latestTranscript) {
+                addMessage(latestTranscript, "user");
+                handleBrainRequest(latestTranscript);
+              }
+              wakeWordDetected = false;
+              inputWrapper.classList.remove("voice-glow");
+              clearTimeout(commandTimeout);
+            }, 1500);
+          }
+        };
+        recognition.onend = () => setTimeout(() => recognition.start(), 100);
+        recognition.start();
+      }
+
+      // --- Event Listeners ---
+      muteButton.addEventListener("click", toggleMute);
+      chatForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const question = questionInput.value.trim();
+        if (!question) return;
+        addMessage(question, "user");
+        handleBrainRequest(question);
+        questionInput.value = "";
+      });
+      questionInput.addEventListener("focus", minimizeMap);
+      questionInput.addEventListener("keydown", function (event) {
+        if (event.key === "Enter" && !event.shiftKey) {
+          event.preventDefault();
+          submitButton.click();
+        }
+      });
+      mapContainer.addEventListener("click", function (event) {
+        // Only expand if the click is directly on the map container, not a child
+        if (
+          mapContainer.classList.contains("minimized") &&
+          event.target === mapContainer
+        ) {
+          expandMap();
+        }
+      });
+      window.addEventListener("load", () => {
+        getMorningBriefing();
+        populateVoiceList();
+      });
+      if (speechSynthesis.onvoiceschanged !== undefined) {
+        speechSynthesis.onvoiceschanged = populateVoiceList;
+      }
+
+      // --- Core Logic & UI Functions ---
+      async function handleBrainRequest(question) {
+        disableChat();
+        minimizeMap();
+        try {
+          const response = await fetch(`${API_BASE_URL}/api/chat/ask`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ question }),
+          });
+          if (!response.ok) throw new Error("Server error");
+          const data = await response.json();
+          displayAiResponse(data);
+        } catch (error) {
+          addMessage("I couldn't connect to the server.", "system");
+        } finally {
+          enableChat();
+        }
+      }
+
+      function displayAiResponse(data) {
+        // Always handle the main text answer first, if it exists.
+        if (data.answer) {
+          addMessage(data.answer, "ai");
+        }
+
+        // NEW: Check for and display turn-by-turn directions.
+        if (data.steps && data.steps.length > 0) {
+          const stepsHtml = `
+            <div class="bg-gray-800 p-4 rounded-lg mt-2 border border-gray-700">
+                <h3 class="text-lg font-semibold mb-2 text-gray-300">Directions:</h3>
+                <ol class="list-decimal list-inside space-y-2 text-gray-400">
+                    ${data.steps.map((step) => `<li>${step}</li>`).join("")}
+                </ol>
+            </div>
+        `;
+          // Append the directions to the last AI message for a clean look.
+          const lastMessage =
+            chatContainer.lastElementChild.querySelector(".chat-message");
+          if (lastMessage) {
+            lastMessage.innerHTML += stepsHtml;
+          }
+        }
+
+        // Handle all other possible data types independently.
+        if (data.map_url) {
+          renderMap(data.map_url);
+        }
+        if (data.open_url) {
+          window.open(data.open_url, "_blank");
+        }
+        if (data.calendar_events) {
+          renderCalendarEvents(data.calendar_events);
+        }
+        if (data.email_list) {
+          renderEmailList(data.email_list);
+        }
+        if (data.todo_list) {
+          renderTodoList(data.todo_list);
+        }
+
+        // NEW: Display the follow-up prompt last.
+        if (data.prompt) {
+          addMessage(data.prompt, "ai");
+        }
+
+        // Handle any errors.
+        if (data.error) {
+          addMessage(`Error: ${data.error}`, "system");
+        }
+      }
+
+      async function getMorningBriefing() {
+        if (briefingCalled) return;
+        briefingCalled = true;
+        try {
+          const statusResponse = await fetch(
+            `${API_BASE_URL}/api/system/status`
+          );
+          if (!statusResponse.ok) throw new Error("System status check failed");
+          const systemData = await statusResponse.json();
+          aiNameHeader.textContent = systemData.ai_name || "JARVIS";
+
+          navigator.geolocation.getCurrentPosition(
+            async (position) => {
+              const response = await fetch(
+                `${API_BASE_URL}/api/chat/briefing`,
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    lat: position.coords.latitude,
+                    lon: position.coords.longitude,
+                  }),
+                }
+              );
+              const data = await response.json();
+              if (data.greeting) addMessage(data.greeting, "ai", true);
+              if (data.date_str) addMessage(data.date_str, "ai", true);
+              if (data.weather_data) updateWeatherPanel(data.weather_data);
+              setTimeout(() => {
+                speak(`${data.greeting} ${data.date_str}`);
+              }, 500);
+              enableChat();
+            },
+            () => {
+              addMessage(
+                "Could not get location. I'll skip the weather for now.",
+                "ai"
+              );
+              enableChat();
+            }
+          );
+        } catch (error) {
+          addMessage("Could not connect to the server.", "system");
+          enableChat();
+        }
+      }
+
+      function renderMap(url) {
+        mapIframe.src = url;
+        mapContainer.classList.add("visible");
+        mapContainer.classList.remove("minimized");
+        weatherPanel.classList.add("compressed");
+        mainChatWrapper.classList.add("compressed");
+      }
+      function minimizeMap() {
+        if (
+          mapContainer.classList.contains("visible") &&
+          !mapContainer.classList.contains("minimized")
+        ) {
+          mapContainer.classList.add("minimized");
+          weatherPanel.classList.remove("compressed");
+          mainChatWrapper.classList.remove("compressed");
+        }
+      }
+      function expandMap() {
+        if (
+          mapContainer.classList.contains("visible") &&
+          mapContainer.classList.contains("minimized")
+        ) {
+          mapContainer.classList.remove("minimized");
+          weatherPanel.classList.add("compressed");
+          mainChatWrapper.classList.add("compressed");
+        }
+      }
+      function addMessage(message, sender, silent = false) {
+        const messageWrapper = document.createElement("div");
+        messageWrapper.className = "flex gap-4 items-start animate-fade-up";
+
+        const contentDiv = document.createElement("div");
+        contentDiv.className =
+          "chat-message p-4 rounded-xl max-w-full w-fit prose prose-invert";
+        contentDiv.innerHTML = marked.parse(message);
+
+        // --- START OF UPGRADED LOGIC ---
+
+        // 1. Add "Copy" buttons to all code blocks
+        contentDiv.querySelectorAll("pre").forEach((preElement) => {
+          const codeWrapper = document.createElement("div");
+          codeWrapper.style.position = "relative";
+
+          const copyButton = document.createElement("button");
+          copyButton.textContent = "Copy";
+          copyButton.className = "copy-button";
+          copyButton.onclick = () => {
+            const codeToCopy = preElement.querySelector("code").textContent;
+            navigator.clipboard.writeText(codeToCopy).then(() => {
+              copyButton.textContent = "Copied!";
+              copyButton.classList.add("copied");
+              setTimeout(() => {
+                copyButton.textContent = "Copy";
+                copyButton.classList.remove("copied");
+              }, 2000);
+            });
+          };
+
+          // Wrap the <pre> tag to correctly position the button
+          preElement.parentNode.insertBefore(codeWrapper, preElement);
+          codeWrapper.appendChild(preElement);
+          codeWrapper.appendChild(copyButton);
+        });
+
+        // 2. Prepare text for speech by stripping out code blocks
+        if (sender !== "user" && !silent) {
+          const textToSpeak = message.replace(/```[\s\S]*?```/g, ""); // Removes code blocks
+          speak(textToSpeak);
+        }
+
+        // --- END OF UPGRADED LOGIC ---
+
+        if (sender === "user") {
+          messageWrapper.classList.add("justify-end");
+          contentDiv.classList.add("bg-blue-600", "text-white");
+        } else {
+          messageWrapper.classList.add("justify-start");
+          const icon = `<div class="flex-shrink-0 w-10 h-10 rounded-full bg-gradient-to-br from-blue-400 to-purple-500 flex items-center justify-center"><svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"></path></svg></div>`;
+          messageWrapper.innerHTML = icon;
+        }
+        messageWrapper.appendChild(contentDiv);
+        chatContainer.appendChild(messageWrapper);
+        chatContainer.scrollTop = chatContainer.scrollHeight;
+      }
+
+      function renderTodoList(tasks) {
+        const container = document.createElement("div");
+        container.className =
+          "chat-message p-4 rounded-xl max-w-full w-fit animate-fade-up";
+        let tasksHtml =
+          '<h3 class="font-bold mb-2 text-lg">Your To-Do List:</h3><ul class="space-y-2">';
+        tasks.forEach((task) => {
+          tasksHtml += `<li class="flex items-center"><input type="checkbox" class="mr-3 h-5 w-5 rounded accent-blue-400" ${
+            task.completed ? "checked" : ""
+          } disabled><label class="${
+            task.completed ? "line-through text-gray-500" : ""
+          }">${task.task}</label></li>`;
+        });
+        tasksHtml += "</ul>";
+        container.innerHTML = tasksHtml;
+        appendAiMessageContainer(container);
+        speak(`You have ${tasks.length} items on your to-do list.`);
+      }
+
+      function renderCalendarEvents(events) {
+        const container = document.createElement("div");
+        container.className =
+          "chat-message p-4 rounded-xl max-w-full w-fit animate-fade-up";
+        let eventsHtml =
+          '<h3 class="font-bold mb-2 text-lg">Upcoming Calendar Events:</h3><div class="space-y-3">';
+        events.forEach((event) => {
+          const eventDate = new Date(event.start);
+          const dateString = eventDate.toLocaleDateString("en-US", {
+            weekday: "long",
+            month: "long",
+            day: "numeric",
+          });
+          const timeString = eventDate.toLocaleTimeString("en-US", {
+            hour: "2-digit",
+            minute: "2-digit",
+          });
+          eventsHtml += `<div class="border-l-4 border-blue-400 pl-3"><p class="font-semibold">${event.summary}</p><p class="text-sm text-gray-400">${dateString} at ${timeString}</p></div>`;
+        });
+        eventsHtml += "</div>";
+        container.innerHTML = eventsHtml;
+        appendAiMessageContainer(container);
+        speak(`Here are your next ${events.length} calendar events.`);
+      }
+
+      function renderEmailList(emailList) {
+        const container = document.createElement("div");
+        container.className =
+          "chat-message p-4 rounded-xl max-w-full w-fit animate-fade-up";
+        let html = '<h3 class="font-bold mb-2 text-lg">Unread Emails:</h3>';
+        emailList.forEach((email) => {
+          html += `<div class="mb-4">
+            <p class="font-semibold">${email.subject}</p>
+            <p class="text-sm text-gray-400">${email.body}</p>
+          </div>`;
+        });
+        container.innerHTML = html;
+        appendAiMessageContainer(container);
+        speak(
+          `You have ${emailList.length} unread emails. The latest is: ${emailList[0]?.subject}`
+        );
+      }
+
+      function appendAiMessageContainer(contentDiv) {
+        const messageWrapper = document.createElement("div");
+        messageWrapper.className =
+          "flex gap-4 items-start justify-start animate-fade-up";
+        const icon = `<div class="flex-shrink-0 w-10 h-10 rounded-full bg-gradient-to-br from-blue-400 to-purple-500 flex items-center justify-center"><svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"></path></svg></div>`;
+        messageWrapper.innerHTML = icon;
+        messageWrapper.appendChild(contentDiv);
+        chatContainer.appendChild(messageWrapper);
+        chatContainer.scrollTop = chatContainer.scrollHeight;
+      }
+
+      function enableChat() {
+        questionInput.disabled = false;
+        submitButton.disabled = false;
+        questionInput.placeholder = "Ask me anything, or say 'Hey JARVIS'..._";
+      }
+      function disableChat() {
+        questionInput.disabled = true;
+        submitButton.disabled = true;
+      }
+
+      function updateWeatherPanel(data) {
+        if (!data || data.error) {
+          weatherPanel.innerHTML = `<div class="text-center text-gray-400 p-4">Weather data unavailable.</div>`;
+          return;
+        }
+        const formatTime = (ts) =>
+          ts
+            ? new Date(ts * 1000).toLocaleTimeString("en-US", {
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: true,
+              })
+            : "N/A";
+        const getUviText = (uvi) => {
+          if (uvi === undefined || uvi === null) return "";
+          if (uvi < 3) return "Low";
+          if (uvi < 6) return "Moderate";
+          if (uvi < 8) return "High";
+          return "Extreme";
+        };
+        const cards = [
+          {
+            title: "UV INDEX",
+            value: data.uvi ? Math.round(data.uvi) : "N/A",
+            classification: getUviText(data.uvi),
+          },
+          {
+            title: "SUNRISE",
+            value: formatTime(data.sunrise),
+            classification: `Sunset: ${formatTime(data.sunset)}`,
+          },
+          {
+            title: "WIND",
+            value: `${(data.wind_speed * 3.6).toFixed(1)} km/h`,
+            classification: `AQI: Good`,
+          },
+          {
+            title: "RAINFALL",
+            value: `${data.rain_1h || 0} mm`,
+            classification: "in last hour",
+          },
+          {
+            title: "FEELS LIKE",
+            value: `${Math.round(data.feels_like)}°`,
+            classification:
+              Math.abs(data.temp - data.feels_like) < 2
+                ? "Similar to actual"
+                : "Varies",
+          },
+          {
+            title: "HUMIDITY",
+            value: `${data.humidity}%`,
+            classification: `Dew point: ${Math.round(data.dew_point)}°`,
+          },
+          {
+            title: "VISIBILITY",
+            value: `${((data.visibility || 0) / 1000).toFixed(1)} km`,
+            classification:
+              (data.visibility || 0) / 1000 > 8 ? "Clear" : "Hazy",
+          },
+          {
+            title: "PRESSURE",
+            value: `${data.pressure} hPa`,
+            classification: "Steady",
+          },
+        ];
+
+        let weatherHTML = `<div class="space-y-4">`;
+        weatherHTML += `<div class="p-4 rounded-2xl bg-[#1f1f22] border border-gray-700 animate-fade-up weather-card">
+                          <p class="text-xl font-semibold capitalize">${
+                            data.name || "Current Location"
+                          }</p>
+                          <div class="flex items-center mt-2">
+                            <img src="http://openweathermap.org/img/wn/${
+                              data.icon
+                            }@2x.png" alt="weather icon" class="w-20 h-20 -ml-2">
+                            <div class="flex-grow text-center">
+                              <p class="text-6xl font-bold">${Math.round(
+                                data.temp
+                              )}°</p>
+                              <p class="font-medium capitalize">${
+                                data.description
+                              }</p>
+                            </div>
+                          </div>
+                        </div>`;
+        weatherHTML += `<div class="grid grid-cols-2 gap-3">`;
+        weatherHTML += cards
+          .map(
+            (card, index) => `
+          <div class="p-3 rounded-2xl bg-[#1f1f22] border border-gray-700 animate-fade-up weather-card" style="animation-delay: ${
+            index * 50
+          }ms;">
+            <p class="text-xs text-gray-400">${card.title}</p>
+            <p class="text-2xl font-bold mt-1">${card.value}</p>
+            <p class="text-sm font-medium">${card.classification}</p>
+          </div>`
+          )
+          .join("");
+        weatherHTML += `</div></div>`;
+        weatherPanel.innerHTML = weatherHTML;
+      }
+    </script>
+  </body>
+</html>

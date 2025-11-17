@@ -1,0 +1,14 @@
+# Python venv
+venv/
+.env/
+
+# Secret files
+*.json
+jarvis_production/data/*.json
+
+# Logs
+*.log
+
+# Cache
+__pycache__/
+*.pyc

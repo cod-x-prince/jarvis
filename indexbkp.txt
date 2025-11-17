@@ -1,0 +1,673 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>JARVIS</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;700&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --gemini-blue: #89b4fa;
+        --surface-color: #1f1f22;
+        --primary-text-color: #e3e2e6;
+      }
+      body {
+        background-color: #141416;
+        color: var(--primary-text-color);
+        font-family: "Google Sans", sans-serif;
+        overflow: hidden;
+      }
+      #listening-glow {
+        position: fixed;
+        bottom: 0;
+        left: 0;
+        right: 0;
+        height: 150px;
+        background: radial-gradient(
+          ellipse at bottom,
+          rgba(70, 131, 255, 0.4) 0%,
+          rgba(137, 180, 250, 0) 70%
+        );
+        transition: opacity 0.5s ease;
+        opacity: 0;
+        pointer-events: none; /* Allows clicking through it */
+      }
+      .chat-message {
+        background-color: #2d2f33;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+      }
+    </style>
+  </head>
+  <body class="flex flex-col md:flex-row h-screen bg-[var(--surface-color)]">
+    <aside
+      id="weather-panel"
+      class="w-full md:w-1/4 h-auto md:h-full bg-[#2d2f33] p-4 overflow-y-auto border-r border-gray-700"
+    ></aside>
+    <div
+      id="main-chat-wrapper"
+      class="w-full md:w-3/4 h-full flex flex-col p-4"
+    >
+      <header class="flex-shrink-0 text-center py-4">
+        <h1 id="ai-name-header" class="text-2xl font-medium text-[#c8c6ca]">
+          JARVIS
+        </h1>
+      </header>
+      <main
+        id="chat-container"
+        class="flex-grow w-full max-w-3xl mx-auto overflow-y-auto px-4 space-y-8 py-8"
+      ></main>
+      <footer class="flex-shrink-0 w-full max-w-3xl mx-auto px-4 pb-4">
+        <form id="chat-form" class="relative">
+          <textarea
+            id="question-input"
+            placeholder="Loading..."
+            class="w-full p-4 pr-16 bg-[var(--surface-color)] text-[var(--primary-text-color)] border border-gray-600 rounded-2xl focus:outline-none focus:ring-2 focus:ring-[var(--gemini-blue)] transition text-lg resize-none"
+            autocomplete="off"
+            rows="1"
+            disabled
+          ></textarea>
+          <button
+            type="submit"
+            id="submit-button"
+            class="absolute right-3 top-1/2 -translate-y-1/2 p-2 bg-gray-600 hover:bg-gray-500 rounded-full transition"
+            disabled
+          >
+            <svg
+              class="w-6 h-6 text-gray-300"
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+            >
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="2"
+                d="M5 12h14M12 5l7 7-7 7"
+              ></path>
+            </svg>
+          </button>
+        </form>
+      </footer>
+    </div>
+    <div id="listening-glow"></div>
+
+    <script>
+      const API_BASE_URL = "http://127.0.0.1:8000";
+
+      // --- DOM Elements ---
+      const chatForm = document.getElementById("chat-form");
+      const questionInput = document.getElementById("question-input");
+      const chatContainer = document.getElementById("chat-container");
+      const submitButton = document.getElementById("submit-button");
+      const aiNameHeader = document.getElementById("ai-name-header");
+      const weatherPanel = document.getElementById("weather-panel");
+      const listeningGlow = document.getElementById("listening-glow");
+
+      // --- State ---
+      let isMuted = false;
+      let availableVoices = [];
+      let wakeWordDetected = false;
+
+      // --- Speech Synthesis (Voice Output) ---
+      function populateVoiceList() {
+        availableVoices = window.speechSynthesis.getVoices();
+      }
+      function speak(text) {
+        if (isMuted || !text) return;
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(text);
+        const customVoice = availableVoices.find(
+          (v) => v.name.includes("David") && v.lang.includes("en-US")
+        );
+        if (customVoice) utterance.voice = customVoice;
+        window.speechSynthesis.speak(utterance);
+      }
+      populateVoiceList();
+      if (speechSynthesis.onvoiceschanged !== undefined) {
+        speechSynthesis.onvoiceschanged = populateVoiceList;
+      }
+
+      // --- Speech Recognition (Wake Word & Command) ---
+      const SpeechRecognition =
+        window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (SpeechRecognition) {
+        const recognition = new SpeechRecognition();
+        recognition.continuous = true;
+        recognition.interimResults = true;
+
+        recognition.onresult = (event) => {
+          const transcript = Array.from(event.results)
+            .map((result) => result[0].transcript)
+            .join("")
+            .toLowerCase();
+
+          // Wake Word Detection
+          if (
+            transcript.includes("hey jarvis") ||
+            transcript.includes("hi jarvis")
+          ) {
+            if (!wakeWordDetected) {
+              wakeWordDetected = true;
+              listeningGlow.style.opacity = 1;
+              speak("Yes?");
+              // Clear the transcript after wake word
+              recognition.stop();
+            }
+          }
+
+          // Command Capture (if wake word was just said)
+          else if (wakeWordDetected) {
+            // Check if this is the final result for the command
+            if (event.results[event.results.length - 1].isFinal) {
+              const command =
+                event.results[event.results.length - 1][0].transcript.trim();
+              if (command) {
+                addMessage(command, "user");
+                handleBrainRequest(command);
+              }
+              wakeWordDetected = false;
+              listeningGlow.style.opacity = 0;
+            }
+          }
+        };
+
+        recognition.onend = () => {
+          // If the wake word was detected, restart in command mode. Otherwise, just keep listening.
+          if (wakeWordDetected) {
+            recognition.start(); // Start again immediately to listen for the command
+          } else {
+            recognition.start(); // Always-on listening
+          }
+        };
+
+        recognition.start();
+      } else {
+        console.error("Speech Recognition not supported in this browser.");
+      }
+
+      // --- Event Listeners ---
+      chatForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const question = questionInput.value.trim();
+        if (!question) return;
+        addMessage(question, "user");
+        handleBrainRequest(question);
+        questionInput.value = "";
+      });
+
+      window.addEventListener("load", async () => {
+        try {
+          const response = await fetch(`${API_BASE_URL}/api/system/status`);
+          const data = await response.json();
+          if (data.setup_complete) {
+            aiNameHeader.textContent = data.ai_name || "JARVIS";
+            getMorningBriefing();
+          } // Simplified setup flow
+        } catch (error) {
+          addMessage("Could not connect to the server.", "system");
+        }
+      });
+
+      // --- Core Logic ---
+      async function handleBrainRequest(question) {
+        disableChat();
+        listeningGlow.style.opacity = 0; // Turn off glow after command
+        wakeWordDetected = false;
+        try {
+          const response = await fetch(`${API_BASE_URL}/api/chat/ask`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ question }),
+          });
+          if (!response.ok) throw new Error("Server returned an error");
+          const data = await response.json();
+          displayAiResponse(data);
+        } catch (error) {
+          addMessage("I couldn't connect to the server.", "system");
+        } finally {
+          enableChat();
+        }
+      }
+
+      function displayAiResponse(data) {
+        if (data.answer) addMessage(data.answer, "ai");
+        else if (data.todo_list) renderTodoList(data.todo_list);
+        else if (data.calendar_events)
+          renderCalendarEvents(data.calendar_events);
+        else if (data.error)
+          addMessage(`An error occurred: ${data.error}`, "system");
+      }
+
+      async function getMorningBriefing() {
+        navigator.geolocation.getCurrentPosition(async (position) => {
+          try {
+            const response = await fetch(`${API_BASE_URL}/api/chat/briefing`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                lat: position.coords.latitude,
+                lon: position.coords.longitude,
+              }),
+            });
+            const data = await response.json();
+            if (data.greeting) addMessage(data.greeting, "ai");
+            if (data.date_str) addMessage(data.date_str, "ai");
+            if (data.weather_data) updateWeatherPanel(data.weather_data);
+
+            setTimeout(() => {
+              speak(`${data.greeting} ${data.date_str}`);
+            }, 500);
+          } catch (error) {
+            addMessage("Could not get briefing data.", "system");
+          } finally {
+            enableChat();
+          }
+        });
+      }
+
+      async function runScheduledWorkflows() {
+        // ... (This function remains the same)
+      }
+
+      // --- All other helper and rendering functions below ---
+      function addMessage(message, sender) {
+        const messageWrapper = document.createElement("div");
+        messageWrapper.classList.add(
+          "flex",
+          "gap-4",
+          "items-start",
+          "animate-fade-up"
+        );
+        const contentDiv = document.createElement("div");
+        contentDiv.classList.add(
+          "chat-message",
+          "p-4",
+          "rounded-xl",
+          "max-w-full",
+          "w-fit"
+        );
+
+        if (sender === "user") {
+          messageWrapper.classList.add("justify-end");
+          contentDiv.classList.add("bg-blue-600", "text-white");
+          contentDiv.textContent = message;
+          messageWrapper.appendChild(contentDiv);
+        } else {
+          messageWrapper.classList.add("justify-start");
+          const icon = `<div class="flex-shrink-0 w-10 h-10 rounded-full bg-gradient-to-br from-blue-400 to-purple-500 flex items-center justify-center"><svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"></path></svg></div>`;
+          messageWrapper.innerHTML = icon;
+          contentDiv.innerHTML = marked.parse(message);
+          messageWrapper.appendChild(contentDiv);
+
+          if (sender !== "system") {
+            const tempDiv = document.createElement("div");
+            tempDiv.innerHTML = message;
+            speak(tempDiv.textContent || tempDiv.innerText || "");
+          }
+        }
+        chatContainer.appendChild(messageWrapper);
+        chatContainer.scrollTop = chatContainer.scrollHeight;
+      }
+
+      function renderTodoList(tasks) {
+        const container = document.createElement("div");
+        container.className =
+          "chat-message p-4 rounded-xl max-w-full w-fit animate-fade-up";
+        if (tasks.length === 0) {
+          container.innerHTML = `<p>Your to-do list is empty.</p>`;
+        } else {
+          let tasksHtml =
+            '<h3 class="font-bold mb-2 text-lg">Your To-Do List:</h3><ul class="space-y-2">';
+          tasks.forEach((task) => {
+            tasksHtml += `<li class="flex items-center"><input type="checkbox" class="mr-3 h-5 w-5 rounded accent-blue-400 bg-gray-700 border-gray-600" ${
+              task.completed ? "checked" : ""
+            }><label class="${
+              task.completed ? "line-through text-gray-500" : ""
+            }">${task.task}</label></li>`;
+          });
+          tasksHtml += "</ul>";
+          container.innerHTML = tasksHtml;
+        }
+        appendAiMessageContainer(container);
+        speak(`You have ${tasks.length} items on your to-do list.`);
+      }
+
+      function renderCalendarEvents(events) {
+        const container = document.createElement("div");
+        container.className =
+          "chat-message p-4 rounded-xl max-w-full w-fit animate-fade-up";
+        let eventsHtml =
+          '<h3 class="font-bold mb-2 text-lg">Upcoming Calendar Events:</h3><div class="space-y-3">';
+        events.forEach((event) => {
+          const eventDate = new Date(event.start);
+          const dateString = eventDate.toLocaleDateString("en-US", {
+            weekday: "long",
+            month: "long",
+            day: "numeric",
+          });
+          const timeString = eventDate.toLocaleTimeString("en-US", {
+            hour: "2-digit",
+            minute: "2-digit",
+          });
+          eventsHtml += `<div class="border-l-4 border-blue-400 pl-3"><p class="font-semibold">${event.summary}</p><p class="text-sm text-gray-400">${dateString} at ${timeString}</p></div>`;
+        });
+        eventsHtml += "</div>";
+        container.innerHTML = eventsHtml;
+        appendAiMessageContainer(container);
+        speak(`Here are your next ${events.length} calendar events.`);
+      }
+
+      function appendAiMessageContainer(contentDiv) {
+        const messageWrapper = document.createElement("div");
+        messageWrapper.classList.add(
+          "flex",
+          "gap-4",
+          "items-start",
+          "justify-start"
+        );
+        const icon = `<div class="flex-shrink-0 w-10 h-10 rounded-full bg-gradient-to-br from-blue-400 to-purple-500 flex items-center justify-center"><svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"></path></svg></div>`;
+        messageWrapper.innerHTML = icon;
+        messageWrapper.appendChild(contentDiv);
+        chatContainer.appendChild(messageWrapper);
+        chatContainer.scrollTop = chatContainer.scrollHeight;
+      }
+
+      function updateMuteButton() {
+        if (isMuted) {
+          muteButton.innerHTML = `<svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15zM17 14l4-4m0 4l-4-4" /></svg>`;
+          window.speechSynthesis.cancel();
+        } else {
+          muteButton.innerHTML = `<svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" /></svg>`;
+        }
+      }
+
+      function enableChat() {
+        questionInput.disabled = false;
+        submitButton.disabled = false;
+        if (!interviewMode) questionInput.placeholder = "Ask me anything...";
+        questionInput.focus();
+      }
+
+      function disableChat() {
+        questionInput.disabled = true;
+        submitButton.disabled = true;
+      }
+
+      function addMessage(message, sender, returnElement = false) {
+        const messageWrapper = document.createElement("div");
+        messageWrapper.classList.add(
+          "flex",
+          "gap-4",
+          "items-start",
+          "animate-fade-up"
+        );
+
+        const contentDiv = document.createElement("div");
+        contentDiv.classList.add(
+          "chat-message",
+          "p-4",
+          "rounded-xl",
+          "max-w-full",
+          "w-fit"
+        );
+
+        if (sender === "user") {
+          messageWrapper.classList.add("justify-end");
+          contentDiv.classList.add("bg-blue-600", "text-white");
+          contentDiv.textContent = message;
+          messageWrapper.appendChild(contentDiv);
+        } else {
+          messageWrapper.classList.add("justify-start");
+          const icon = `<div class="flex-shrink-0 w-10 h-10 rounded-full bg-gradient-to-br from-blue-400 to-purple-500 flex items-center justify-center"><svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"></path></svg></div>`;
+          messageWrapper.innerHTML = icon;
+          contentDiv.innerHTML = marked.parse(message);
+          messageWrapper.appendChild(contentDiv);
+        }
+
+        chatContainer.appendChild(messageWrapper);
+        chatContainer.scrollTop = chatContainer.scrollHeight;
+        if (returnElement) return contentDiv;
+      }
+
+      // In jarvis_production/frontend/index.html
+
+      // This helper function is needed by the new panel.
+      const getAqiText = (aqi) => {
+        if (aqi === 1) return "Good";
+        if (aqi === 2) return "Fair";
+        if (aqi === 3) return "Moderate";
+        if (aqi === 4) return "Poor";
+        if (aqi === 5) return "Very Poor";
+        return "N/A";
+      };
+
+      function updateWeatherPanel(data) {
+        const weatherPanel = document.getElementById("weather-panel");
+        if (!data || data.error) {
+          weatherPanel.innerHTML = `<div class="text-center text-gray-400 p-4">${
+            data?.error || "Weather data unavailable."
+          }</div>`;
+          return;
+        }
+
+        // --- Helper Functions for Classifications ---
+        const getUviText = (uvi) => {
+          const uviValue = Math.round(uvi);
+          if (uviValue < 3) return "Low";
+          if (uviValue < 6) return "Moderate";
+          if (uviValue < 8) return "High";
+          if (uviValue < 11) return "Very High";
+          return "Extreme";
+        };
+
+        const formatTime = (timestamp) => {
+          return new Date(timestamp * 1000).toLocaleTimeString("en-US", {
+            hour: "numeric",
+            minute: "2-digit",
+            hour12: true,
+          });
+        };
+
+        const weatherHTML = `
+                <div class="space-y-4">
+                    <div class="weather-card bg-[var(--surface-color)] p-4 rounded-2xl shadow-lg animate-fade-up">
+                        <p class="text-xl font-semibold text-gray-300 capitalize">${
+                          data.name
+                        }</p>
+                        <div class="flex items-center mt-2">
+                            <img src="http://openweathermap.org/img/wn/${
+                              data.icon
+                            }@2x.png" alt="weather icon" class="w-20 h-20 -ml-2">
+                            <div class="flex-grow text-center">
+                                <p class="text-6xl font-bold">${Math.round(
+                                  data.temp
+                                )}°</p>
+                                <p class="font-medium text-gray-300 capitalize">${
+                                  data.description
+                                }</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-3 animate-fade-up" style="animation-delay: 100ms;">
+                        <div class="weather-card bg-[var(--surface-color)] p-3 rounded-2xl">
+                            <p class="text-xs text-gray-400">UV INDEX</p>
+                            <p class="text-2xl font-bold mt-1">${Math.round(
+                              data.uvi
+                            )}</p>
+                            <p class="text-md font-medium">${getUviText(
+                              data.uvi
+                            )}</p>
+                        </div>
+                        <div class="weather-card bg-[var(--surface-color)] p-3 rounded-2xl">
+                            <p class="text-xs text-gray-400">SUNRISE</p>
+                            <p class="text-2xl font-bold mt-1">${formatTime(
+                              data.sunrise
+                            )}</p>
+                            <p class="text-md font-medium">Sunset: ${formatTime(
+                              data.sunset
+                            )}</p>
+                        </div>
+                         <div class="weather-card bg-[var(--surface-color)] p-3 rounded-2xl">
+                            <p class="text-xs text-gray-400">WIND</p>
+                            <p class="text-2xl font-bold mt-1">${(
+                              data.wind_speed * 3.6
+                            ).toFixed(
+                              1
+                            )} <span class="text-lg align-text-bottom">km/h</span></p>
+                             <p class="text-md font-medium">AQI: ${getAqiText(
+                               data.aqi
+                             )}</p>
+                        </div>
+                        <div class="weather-card bg-[var(--surface-color)] p-3 rounded-2xl">
+                            <p class="text-xs text-gray-400">RAINFALL</p>
+                            <p class="text-2xl font-bold mt-1">${
+                              data.rain_1h || 0
+                            } <span class="text-lg align-text-bottom">mm</span></p>
+                            <p class="text-md font-medium">in last hour</p>
+                        </div>
+                        <div class="weather-card bg-[var(--surface-color)] p-3 rounded-2xl">
+                            <p class="text-xs text-gray-400">FEELS LIKE</p>
+                            <p class="text-2xl font-bold mt-1">${Math.round(
+                              data.feels_like
+                            )}°</p>
+                            <p class="text-md font-medium">${
+                              Math.abs(data.temp - data.feels_like) < 2
+                                ? "Similar to actual"
+                                : "Varies from actual"
+                            }</p>
+                        </div>
+                         <div class="weather-card bg-[var(--surface-color)] p-3 rounded-2xl">
+                            <p class="text-xs text-gray-400">HUMIDITY</p>
+                            <p class="text-2xl font-bold mt-1">${
+                              data.humidity
+                            }<span class="text-lg align-text-bottom">%</span></p>
+                            <p class="text-md font-medium">Dew point is ${Math.round(
+                              data.dew_point
+                            )}°</p>
+                        </div>
+                        <div class="weather-card bg-[var(--surface-color)] p-3 rounded-2xl">
+                            <p class="text-xs text-gray-400">VISIBILITY</p>
+                            <p class="text-2xl font-bold mt-1">${(
+                              data.visibility / 1000
+                            ).toFixed(
+                              1
+                            )} <span class="text-lg align-text-bottom">km</span></p>
+                            <p class="text-md font-medium">${
+                              data.visibility / 1000 > 8
+                                ? "Perfectly clear"
+                                : "Slightly hazy"
+                            }</p>
+                        </div>
+                         <div class="weather-card bg-[var(--surface-color)] p-3 rounded-2xl">
+                            <p class="text-xs text-gray-400">PRESSURE</p>
+                            <p class="text-2xl font-bold mt-1">${
+                              data.pressure
+                            } <span class="text-lg align-text-bottom">hPa</span></p>
+                            <p class="text-md font-medium">Steady</p>
+                        </div>
+                    </div>
+                </div>
+            `;
+        weatherPanel.innerHTML = weatherHTML;
+      }
+
+      function createEmptyMessage(sender) {
+        return addMessage("", sender, true);
+      }
+
+      function showLoadingIndicator() {
+        const loadingBubble = document.createElement("div");
+        loadingBubble.id = "loading-bubble";
+        loadingBubble.classList.add("flex", "gap-4", "items-start");
+        loadingBubble.innerHTML = `<div class="flex-shrink-0 w-10 h-10 rounded-full bg-gradient-to-br from-blue-400 to-purple-500 flex items-center justify-center"><svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M..."></path></svg></div><div class="chat-message p-4 rounded-xl max-w-full w-fit"><div class="loading-gemini"></div></div>`;
+        chatContainer.appendChild(loadingBubble);
+        chatContainer.scrollTop = chatContainer.scrollHeight;
+      }
+
+      function removeLoadingIndicator() {
+        const loadingBubble = document.getElementById("loading-bubble");
+        if (loadingBubble) loadingBubble.remove();
+      }
+
+      function openMapPanel(mapUrl) {
+        if (!activeApps.map) addAppToDock("map", "Google Maps");
+        activeApps.map = { url: mapUrl, minimized: false };
+        sidePanelIframe.src = mapUrl;
+        sidePanel.style.width = "40%";
+        mainChatWrapper.style.width = "40%";
+        weatherPanel.style.width = "20%";
+        appDock.style.width = "0";
+        document.getElementById("app-icon-map").classList.add("bg-gray-700");
+      }
+
+      function minimizeApp(appId) {
+        if (activeApps[appId]) {
+          activeApps[appId].minimized = true;
+          sidePanel.style.width = "0";
+          appDock.style.width = "64px";
+          mainChatWrapper.style.width = "calc(75% - 64px)";
+          weatherPanel.style.width = "25%";
+          document
+            .getElementById(`app-icon-${appId}`)
+            .classList.remove("bg-gray-700");
+        }
+      }
+
+      function restoreApp(appId) {
+        if (activeApps[appId] && activeApps[appId].minimized) {
+          activeApps[appId].minimized = false;
+          sidePanelIframe.src = activeApps[appId].url;
+          sidePanel.style.width = "40%";
+          appDock.style.width = "0";
+          mainChatWrapper.style.width = "40%";
+          weatherPanel.style.width = "20%";
+          document
+            .getElementById(`app-icon-${appId}`)
+            .classList.add("bg-gray-700");
+        }
+      }
+
+      function closeApp(appId) {
+        delete activeApps[appId];
+        const icon = document.getElementById(`app-icon-${appId}`);
+        if (icon) icon.remove();
+        sidePanel.style.width = "0";
+        if (Object.keys(activeApps).length === 0) {
+          appDock.style.width = "0";
+          mainChatWrapper.style.width = "75%";
+          weatherPanel.style.width = "25%";
+        }
+      }
+
+      function addAppToDock(appId, appName) {
+        const iconButton = document.createElement("button");
+        iconButton.id = `app-icon-${appId}`;
+        iconButton.title = appName;
+        iconButton.classList.add(
+          "p-2",
+          "rounded-lg",
+          "hover:bg-gray-700",
+          "transition-colors"
+        );
+        iconButton.innerHTML = `<svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l5.447 2.724A1 1 0 0021 16.382V5.618a1 1 0 00-1.447-.894L15 7m-6 3l6-3m0 0l6-3m-6 3v10"></path></svg>`;
+
+        iconButton.addEventListener("click", () => {
+          if (activeApps[appId] && activeApps[appId].minimized) {
+            restoreApp(appId);
+          } else {
+            minimizeApp(appId);
+          }
+        });
+        appDock.appendChild(iconButton);
+      }
+    </script>
+  </body>
+</html>
